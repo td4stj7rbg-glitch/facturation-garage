@@ -334,7 +334,7 @@
     // client
     s += '<section class="card"><h2>Client</h2><select id="cliSel">' + opt('', '— Choisir un client —', draft.clientId) + DB.clients.slice().sort(function (a, b) { return a.nom.localeCompare(b.nom); }).map(function (c) { return opt(c.id, c.nom + (c.ville ? ' – ' + c.ville : ''), draft.clientId); }).join('') + opt('passage', '+ Client de passage (non enregistré)', draft.clientId) + '</select>';
     if (draft.clientId === 'passage') s += '<div class="inner">' + clientForm(draft.passage, 'passage') + '<button class="btn small" id="savePassage">Enregistrer ce client</button></div>';
-    else if (cl) s += '<p class="muted small">' + h([cl.rue, (cl.cp + ' ' + cl.ville).trim(), ALL[cl.pays]].filter(Boolean).join(', ')) + (cl.email ? '<br>' + h(cl.email) : '<br><span class="err">Pas d\'adresse mail sur la fiche</span>') + '</p>';
+    else if (cl) s += '<p class="muted small">' + h([cl.rue, (cl.cp + ' ' + cl.ville).trim(), ALL[cl.pays]].filter(Boolean).join(', ')) + (cl.email ? '<br>' + h(cl.email) : '') + '</p>';
     s += '</section>';
     // véhicule
     var vehs = cl && cl.vehicules ? cl.vehicules : [];
@@ -346,7 +346,7 @@
     s += '<section class="card"><h2>Lignes</h2><div id="lines">' + draft.lignes.map(lineCard).join('') + '</div>' +
       '<div class="addbar"><button class="btn" data-add="piece">+ Pièce</button><button class="btn" data-add="mo">+ Main-d\'œuvre</button><button class="btn" data-add="service">+ Forfait</button><button class="btn" data-add="remise">+ Remise</button></div></section>';
     // totaux
-    s += '<section class="card" id="totaux"></section>';
+    s += '<div class="warn" id="manque"></div><section class="card" id="totaux"></section>';
     s += '<div class="actions"><button class="btn" id="preview">Aperçu PDF</button><button class="btn primary" id="valider">Valider la facture</button></div>' +
       '<button class="btn ghost full" id="reset">Effacer le brouillon</button>';
     return s;
@@ -359,6 +359,9 @@
       if (sub && l.kind === 'piece') sub.textContent = 'Prix de vente HT : ' + eur(puVente(l)) + ' · marge ' + eur(l.offert ? -c.cout : r2(c.total - c.cout));
     });
     var t = $('#totaux'); if (!t) return;
+    var miss = manquants(), mz = $('#manque');
+    if (mz) mz.innerHTML = miss.length ? '<b>Non rempli</b> (la facture peut quand même être générée) : ' + h(miss.join(', ')) + '.' : '';
+    if (mz) mz.style.display = miss.length ? '' : 'none';
     var s = '<h2>Totaux</h2>';
     if (R.reg.mode === 'al') s += '<div class="info">Autoliquidation : TVA à 0 % (client pro dans un autre pays de l\'UE).</div>';
     if (R.reg.mode === 'hors') s += '<div class="info">Client pro hors UE : TVA non applicable.</div>';
@@ -382,8 +385,8 @@
     $$('[data-go]').forEach(function (b) { b.onclick = function (e) { e.preventDefault(); view = b.dataset.go; render(); }; });
     var cs = $('#cliSel'); if (cs) cs.onchange = function () { draft.clientId = cs.value; draft.vehId = ''; var c = clientOf(draft); if (c && c.vehicules && c.vehicules.length && draft.clientId !== 'passage') draft.vehId = c.vehicules[0].id; saveDraft(); render(); };
     var vs = $('#vehSel'); if (vs) vs.onchange = function () { draft.vehId = vs.value; saveDraft(); render(); };
-    $$('[data-v]').forEach(function (i) { i.oninput = function () { draft.veh[i.dataset.v] = i.value; saveDraft(); }; });
-    $('#km').oninput = function () { draft.km = this.value.replace(/\D/g, ''); saveDraft(); };
+    $$('[data-v]').forEach(function (i) { i.oninput = function () { draft.veh[i.dataset.v] = i.value; saveDraft(); updateTotals(); }; });
+    $('#km').oninput = function () { draft.km = this.value.replace(/\D/g, ''); saveDraft(); updateTotals(); };
     $('#dp').onchange = function () { draft.datePrest = this.value || today(); saveDraft(); updateTotals(); };
     bindClientForm('passage', function () { return draft.passage; }, function () { saveDraft(); updateTotals(); }, function () { saveDraft(); render(); });
     var sp = $('#savePassage'); if (sp) sp.onclick = function () {
@@ -426,16 +429,32 @@
   }
 
   /* ================= Validation ================= */
+  function manquants() {
+    var S = DB.settings, P = PAYS_G[S.pays], cl = clientOf(draft), m = [];
+    if (!S.nom) m.push('nom du garage');
+    if (!S.rue || !S.ville) m.push('adresse du garage');
+    var opt = { capital: 1, hr: 1, gf: 1 };
+    P.legal.forEach(function (f) { if (!opt[f[0]] && !(S.legal || {})[f[0]]) m.push(f[1] + ' du garage'); });
+    if (!S.iban) m.push('IBAN');
+    if (!cl) m.push('client');
+    else {
+      if (!cl.nom) m.push('nom du client');
+      if (!cl.rue || !cl.ville) m.push('adresse du client');
+      if (!cl.email) m.push('mail du client (pour l\'envoi)');
+      if (cl.type === 'pro' && !cl.tva && (cl.pays || S.pays) !== S.pays) m.push('n° TVA du client');
+    }
+    var v = cl && draft.vehId && draft.vehId !== 'autre' ? (cl.vehicules || []).filter(function (x) { return x.id === draft.vehId; })[0] : draft.veh;
+    if (!v || !v.immat) m.push('immatriculation');
+    if (!draft.km) m.push('kilométrage');
+    if (!draft.lignes.length) m.push('aucune ligne sur la facture');
+    var nd = draft.lignes.filter(function (l) { return l.kind !== 'remise' && !l.des; }).length;
+    if (nd) m.push(nd + ' ligne(s) sans désignation');
+    return m;
+  }
   function valider() {
-    var S = DB.settings, cl = clientOf(draft), errs = [];
-    if (!S.nom) errs.push('le nom du garage (Réglages)');
-    if (!cl || !cl.nom) errs.push('le client');
-    if (!draft.lignes.length) errs.push('au moins une ligne');
-    if (errs.length) { alert('Il manque : ' + errs.join(', ') + '.'); return; }
-    var bad = draft.lignes.filter(function (l) { return l.kind !== 'remise' && !l.des; });
-    if (bad.length) { alert('Une ligne n\'a pas de désignation.'); return; }
+    var S = DB.settings, miss = manquants();
     var dateF = today(), pk = peekNumero(dateF);
-    if (!confirm('Valider la facture ?\n\nLe numéro ' + pk.txt + ' sera attribué définitivement.')) return;
+    if (!confirm((miss.length ? 'Non rempli : ' + miss.join(', ') + '.\n\n' : '') + 'Valider la facture' + (miss.length ? ' quand même' : '') + ' ?\n\nLe numéro ' + pk.txt + ' sera attribué définitivement.')) return;
     var b = buildPDFData(draft, pk.txt, dateF, pk.y, pk.n);
     var bytes = window.FacturePDF.build(b.data);
     DB.counter = { year: pk.y, next: pk.n + 1 };
